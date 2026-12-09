@@ -51,7 +51,23 @@ This is fine for scratch data, but not for databases, model weights or checkpoin
 - **Key lifecycle** (create, rotate, revoke). This belongs to Trustee. We only need a way to refer to a key.
 - **Non-block storage** such as NFS and SMB.
 
-### 1.4 How we split the problem
+### 1.4 User stories
+
+For deployment on CoCo or **Peer Pods**, the common setup is that the user deploys **Trustee** to manage the **volume root keys**, and configures the **remote attestation and key-release policies** for the environments allowed to use them.
+
+The target user experience is that both bare-metal CoCo and **Peer Pods** can create, read, write, import and export **persistent confidential volumes**, using a compatible disk format so that volumes can move between the two environments.
+
+1. **Create and reuse a volume on CoCo (dynamic provision).** A database user wants to request a new **confidential volume** through YAML, have it created automatically, and mount it through their **Pod YAML**. They want to move it between pods without losing data or exposing it to the host.
+2. **Move a volume between projects.** A CoCo user wants to export an existing **confidential volume** as an **encrypted volume file**, then import and open it in another project so that the new workload can continue using the data.
+3. **Move a volume from CoCo to Peer Pods.** A CoCo user wants to export an **encrypted volume file** and import it into cloud storage, then run their workload with **Peer Pods** using the same volume data without converting the disk format or re-encrypting it.
+4. **Bring Peer Pods data back to CoCo.** A **Peer Pods** user wants to export a **confidential volume** containing data produced by their workload as an **encrypted volume file**, then import and open it in a trusted local CoCo environment for further inspection and analysis.
+5. **Create and reuse a volume on Peer Pods (dynamic provision).** A cloud user wants to request a new **confidential volume** through YAML for a **Peer Pods** workload, read and write application data, and keep using that data when the pod is replaced.
+6. **Prepare encrypted volumes before deployment (pre-provision).** A user wants to use the **volume creation tool** and a root key in a trusted preparation environment to package data into an **encrypted volume file**, and store the root key in **Trustee**. They then want to import and open the prepared volume on CoCo or **Peer Pods**, without recreating it.
+7. **Maintain a volume without CoCo.** A data owner wants to use a standalone **volume tool** and an authorized **volume root key** to open an **encrypted volume file** in a trusted environment, without running CoCo or **Peer Pods**, so that they can inspect, analyze and modify the data with their usual local tools.
+
+Export and migration are offline operations: users stop writes and unmount the volume before exporting it. The **encrypted volume file** preserves the data and the authenticated metadata needed to open it, but does not include the **volume root key**. The destination must be authorized to access the key; for CoCo and **Peer Pods**, key release is controlled by **Trustee**. Moving the file does not grant access to its contents.
+
+### 1.5 How we split the problem
 
 It helps to look at persistent confidential storage as five black boxes, each with a clear input and output.
 
@@ -76,7 +92,7 @@ It helps to look at persistent confidential storage as five black boxes, each wi
 | Box | Input → output | Status in this RFC |
 |---|---|---|
 | **A. Delivery** | Kubernetes objects → a block device plus a non-secret *volume description* inside the guest | Proposal in 2.2 |
-| **B. Format** | Volume settings → bytes on the disk, and a tool to create and inspect them | Proposal in 2.3 |
+| **B. Format** | Volume settings → bytes on the disk, and a tool to create, open and inspect them | Proposal in 2.3 |
 | **C. Guest opener** | Device + description + key → a mounted filesystem (CDH and kata-agent) | To implement. The *volume description* is the contract between A, B and C |
 | **D. Trust** | Attestation evidence → key release. Also key management and rollback protection | Later, in its own sub-issue (3.8) |
 | **E. Admission and policy** | Rules for what a pod may mount, and whether a volume may be created or only opened | Later, in milestone 2 (section 3) |
