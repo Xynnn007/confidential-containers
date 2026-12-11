@@ -170,7 +170,7 @@ The work is split into the items below. Each item becomes its own sub-issue. The
 - [ ] **3.5** `KataVolume` **CRD: confidential support.** Add the confidential settings (profile, key location) to the CRD.
 - [ ] **3.6 Peer Pods CSI integration.** Make the Peer Pods CSI use the same volume description and format as bare metal.
 - [ ] **3.7 CI for confidential volumes in Kata.** Cover both pre-provision and dynamic provision.
-- [ ] **3.8 CDH and Trustee: attestable design.** Not expanded here. It also covers rollback and freshness protection. It has its own sub-issue and does not belong to the milestones below.
+- [ ] **3.8 CDH and Trustee: attestable design.** Not expanded here. It should cover the attestation-based key delivery and volume mounting ensurance. It has its own sub-issue and does not belong to the milestones below.
 
 For item 3.3, 3.6 (and probably 3.5), it's proposed to have a new confidential storage code repository under confidential-containers org.
 
