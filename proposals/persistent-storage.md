@@ -7,7 +7,7 @@ Today a CoCo pod can protect its container images and its scratch space, but it 
 Several people have already built parts of this in different directions. This RFC tries to bring that work together rather than start from scratch. It does three things:
 
 1. It states the requirements we share, and splits the problem into five parts (section 1).
-2. It compares the existing work, and proposes a choice for the two parts where the options differ most: how the disk reaches the guest, and what the disk looks like (section 2).
+2. It summarizes related work and defines the requirements and interfaces for all five parts (section 2).
 3. It lists the work as items that become sub-issues, grouped into two milestones (section 3).
 
 ### Terms used in this RFC
@@ -38,7 +38,7 @@ This is fine for scratch data, but not for databases, model weights or checkpoin
 3. **Fail closed.** Fail closed. If an attempt to open an existing volume fails, the guest must reject the mount without formatting or reinitializing the device. Initialization requires explicit authorization that the guest can trust; a missing or invalid on-disk header does not grant that authorization.
 4. **Pre-provision and dynamic provision.** *he guest must support opening a prepared confidential volume without recreating it ( *pre-provision* ), and initializing a new confidential volume when explicitly authorized ( *dynamic provision* ). The requested operation must be explicit, not inferred from how the backing block device was provisioned.
 5. **Transparent to the application.** The workload sees a normal filesystem. No sidecar and no application change.
-6. **Same on bare-metal Kata and Peer Pods**, ideally with the same bytes on disk.
+6. **Portable across bare-metal Kata and Peer Pods.** Both environments can open the same prepared volume.
 7. **No patch per storage backend.** There are too many CSI drivers to change them one by one.
 
 ### 1.3 Non-goals
@@ -53,17 +53,17 @@ This is fine for scratch data, but not for databases, model weights or checkpoin
 
 For deployment on CoCo or **Peer Pods**, the common setup is that the user deploys **Trustee** to manage the **volume root keys**, and configures the **remote attestation and key-release policies** for the environments allowed to use them.
 
-The target user experience is that both bare-metal CoCo and **Peer Pods** can create, read, write, import and export **persistent confidential volumes**, using a compatible disk format so that volumes can move between the two environments.
+The target user experience is to create and use **persistent confidential volumes** on bare-metal CoCo and **Peer Pods**, and to move volumes between them using existing storage import and export workflows.
 
 1. **Create and reuse a volume on CoCo (dynamic provision).** A database user wants to request a new **confidential volume** through YAML, have it created automatically, and mount it through their **Pod YAML**. They want to move it between pods without losing data or exposing it to the host.
 2. **Move a volume between projects.** A CoCo user wants to export an existing **confidential volume** as an **encrypted volume file**, then import and open it in another project so that the new workload can continue using the data.
 3. **Move a volume from CoCo to Peer Pods.** A CoCo user wants to export an **encrypted volume file** and import it into cloud storage, then run their workload with **Peer Pods** using the same volume data without converting the disk format or re-encrypting it.
 4. **Bring Peer Pods data back to CoCo.** A **Peer Pods** user wants to export a **confidential volume** containing data produced by their workload as an **encrypted volume file**, then import and open it in a trusted local CoCo environment for further inspection and analysis.
 5. **Create and reuse a volume on Peer Pods (dynamic provision).** A cloud user wants to request a new **confidential volume** through YAML for a **Peer Pods** workload, read and write application data, and keep using that data when the pod is replaced.
-6. **Prepare encrypted volumes before deployment (pre-provision).** A user wants to use the **volume creation tool** and a root key in a trusted preparation environment to package data into an **encrypted volume file**, and store the root key in **Trustee**. They then want to import and open the prepared volume on CoCo or **Peer Pods**, without recreating it.
-7. **Maintain a volume without CoCo.** A data owner wants to use a standalone **volume tool** and an authorized **volume root key** to open an **encrypted volume file** in a trusted environment, without running CoCo or **Peer Pods**, so that they can inspect, analyze and modify the data with their usual local tools.
+6. **Prepare encrypted volumes before deployment (pre-provision).** A user wants to package data into an **encrypted volume file** in a trusted preparation environment and store the root key in **Trustee**. They then want to import and open the prepared volume on CoCo or **Peer Pods** without recreating it.
+7. **Maintain a volume without CoCo.** A data owner wants to use an authorized **volume root key** to open an exported volume in a trusted environment, so that they can inspect, analyze and modify the data with their usual local tools.
 
-Export and migration are offline operations: users stop writes and unmount the volume before exporting it. The **encrypted volume file** preserves the data and the authenticated metadata needed to open it, but does not include the **volume root key**. The destination must be authorized to access the key; for CoCo and **Peer Pods**, key release is controlled by **Trustee**. Moving the file does not grant access to its contents.
+Export and migration are offline operations: users stop writes and unmount the volume before exporting it. The export preserves the encrypted data and the authenticated metadata needed to open it, but does not include the **volume root key**. The destination must be authorized to access the key; for CoCo and **Peer Pods**, key release is controlled by **Trustee**. Moving the file does not grant access to its contents.
 
 ### 1.5 How we split the problem
 
@@ -75,11 +75,11 @@ It helps to look at persistent confidential storage as five black boxes, each wi
                   +-------------------+                                          |
                                                                                  v
                   +-------------------+                                 +------------------+
-  volume    ----> | B. Format         | --- bytes on the disk --------> | C. Guest opener  | --> filesystem
-  settings        +-------------------+                                 |   (CDH + agent)  |     in the container
+  volume    ----> | B. Volume format  | --- volume data + metadata ---> | C. Volume setup  | --> filesystem
+  settings        +-------------------+                                 | runtime + guest  |     in the container
                                                                         +------------------+
                   +-------------------+                                    ^           ^
-                  | D. Trust          | ----------- key -------------------+           |
+                  | D. Key release    | ----------- key -------------------+           |
                   +-------------------+                                                |
                   +-------------------+                                                |
                   | E. Guest-side     | ----------- authorization ---------------------+
@@ -88,19 +88,15 @@ It helps to look at persistent confidential storage as five black boxes, each wi
                   +-------------------+
 ```
 
-| Box | Input → output | Status in this RFC |
+| Box | Input → output | Requirements |
 |---|---|---|
-| **A. Delivery** | Kubernetes objects → a block device plus a non-secret *volume description* inside the guest | Proposal in 2.2 |
-| **B. Format** | Volume settings → bytes on the disk, and a tool to create, open and inspect them | Proposal in 2.3 |
-| **C. Guest opener** | Device + description + key → a mounted filesystem (CDH and kata-agent) | To implement. The *volume description* is the contract between A, B and C |
-| **D. Trust** | Attestation evidence → key release. Also key management and rollback protection | Later, in its own sub-issue (3.8) |
-| **E. Guest-side volume authorization** | Workload, volume, mount path, and requested operation be filtered by an authorization decision enforced by the guest | To implement in Milestone 2 (section 3) |
+| **A. Volume delivery** | Kubernetes volume request → a backing block device and a non-secret volume description for the runtime | Section 2.2 |
+| **B. Portable confidential volume format** | Volume settings and optional initial content → a portable encrypted volume that CDH can open using authenticated metadata | Section 2.3 |
+| **C. Runtime integration and guest volume opening** | Backing device, volume description, opening metadata, key, and authorization → a mounted filesystem in the container | Section 2.4 |
+| **D. Attestation-based key release** | Guest attestation evidence and a volume key request → an authorized key release to the guest | Section 2.5 |
+| **E. Guest-side volume authorization** | Workload, volume, mount path, and requested operation → an authorization decision enforced by the guest | Section 2.6 |
 
-A and B are the two questions presented to the community, because they decide the **major** engineering directions. They are not the whole architecture. C is where A and B meet, so it is the shared piece of work. D and E are cross-cutting: their design is mostly independent of the choices for A and B, although some details will depend on them.
-
-A and B are also independent of each other. Any delivery mechanism can carry any format, as long as the volume description is well defined.
-
-## 2. Related Work and Options
+## 2. Related Work and Functional Requirements
 
 ### 2.1 Related work
 
@@ -114,47 +110,55 @@ A and B are also independent of each other. Any delivery mechanism can carry any
 | **confidential-disk-format** ([repo](https://github.com/Xynnn007/confidential-disk-format))                                                                                                                                                                                                                                                                                                                   | A survey of existing disk formats, a draft Confidential Disk Format (CDF), a library, a CLI and a demo CSI driver. Input for box B.                                                                                                                                                                                                                                                                        |
 | **Sidecar setups** in downstream products. Experience shared from @burgerdev, @magowan, @Rohit-Singh43-1 and @SantoshMadhukar-K                                                                                                                                                                                                                                                                               | A helper container that opens dm-crypt or dm-verity. It works today, but is built per workload. Also, they need additional image pull, to handle resource overhead, privileged container, and is hard to make work for third-party k8s resources                                                                                                                                                                                                                                                                                                           |
 
-### 2.2 Delivery options (box A)
+### 2.2 Volume delivery (box A)
 
-Delivery is how a block device, together with a non-secret description of it, gets into the guest. We compared the options at the Oct 22 community meeting ([recording](https://zoom.us/rec/share/bSpEh191Wj1wpx2WyS-ZzEu66EjRqJqv6Ssk5JDJyyXPBVYTLIZS4K7_YKYBlu0.1aPzf-63LbiTc3j9), [slides](https://docs.google.com/presentation/d/1sJDtpXXZNiIo2b4snRsR99o_pj6PI3XigPw-fwdEZac/edit)). All options end in the same guest-side path (box C). They only differ in how the disk and its description arrive.
+**Requirements.**
 
-| Option | How it works | Main drawback |
-|---|---|---|
-| **Per-CSI adapter** | Each existing CSI driver is changed to skip the host mount and write a `mountInfo` for Kata (for example [longhorn-manager#5090](https://github.com/longhorn/longhorn-manager/pull/5090)). | Every driver needs its own change, which does not scale. |
-| **New confidential CSI** | One new CSI driver creates the disk itself and writes the `mountInfo`. | It has to support disk creation for every storage backend. (It is still the right answer for Peer Pods, where disks come from the cloud API.) |
-| **Annotation** | The user provides a block PVC and writes the mount details into a pod annotation. Kata reads the annotation. | Users write a JSON value by hand, there is no hook for volume lifecycle events, mismatch between the container spec and it's actual shape, and annotations are hard to manage at scale. |
-| **Webhook rewrite** | A webhook automatically turns a filesystem PVC into a block PVC, rewrites `volumeMount` into `volumeDevice`, and adds the annotation. | The pod that runs differs from what the user wrote (for example in `fsGroup` behavior), which makes problems harder to debug. Also, somewhat incompatible with out-of-band policy generation. |
-| **CRD (proposed)** | The user keeps a normal block PVC from the backing CSI. A `KataVolume` object links it to a second PVC that the pod mounts. A webhook adds the block PVC to the pod, and a small driver writes the `mountInfo` when the volume is published. | We need to maintain a CRD, a webhook, a small driver and some runtime-rs changes. |
+- Obtain a backing block device without mounting its filesystem on the host. For pre-provisioned volumes, the storage backend or external tools write the prepared encrypted image to the device.
+- Reuse compatible backing CSI drivers and preserve the publish and unpublish lifecycle. On Kata, provide a device or a reference the runtime can resolve, register it with DAV using the OCI mount source as the registration key for `mountInfo.json`, and remove the registration on unpublish.
+- Workloads use ordinary PVCs and `volumeMounts`. We should consider that an existing Helm chart that exposes a storage class setting can select confidential storage through that setting, without changing its templates or requiring the workload deployer to create extra delivery resources.
+- **Deliverable:** Working block-device delivery on bare-metal Kata and Peer Pods, including the non-secret volume description and DAV registration on Kata.
 
-**Proposal: use the CRD.** We think it gives the best balance: no storage driver has to change, users do not write JSON, volume lifecycle events are kept, and the webhook only adds the backing volume instead of rewriting what the user wrote. The annotation route is not excluded and can live in the same repository, because the guest side does not care which one produced the description.
+**Follow-up.** The box A sub-issue (3.2) evaluates delivery options, including a CRD and a CSI proxy, against these requirements. It specifies who manages the volume lifecycle, how the selected path resolves the backing device, and any `runtime-rs` changes it needs.
 
-On Peer Pods, the Peer Pods CSI stays the backing driver: it creates and attaches the cloud disk, and the CRD sits on top and adds the description.
+### 2.3 Portable confidential volume format (box B)
 
-### 2.3 Format options (box B)
+**Requirements.**
 
-The format decides what is on the disk. It should describe itself (profile, size, key location hint, where the header is), support writable and read-only volumes with integrity, work with any delivery option, and come with a tool to create and inspect volumes.
+- Protect data integrity for both read-only and writable volumes. An exported volume and its associated metadata must be usable on Kata and Peer Pods without format conversion or re-encryption, subject to authorization at the destination.
+- The guest must authenticate the opening metadata, including the volume header where applicable, before unlocking the volume or configuring its mapping. Both operations must use that same verified metadata.
+- Support preparing a volume in a trusted environment and opening it later without recreating it. The export must not contain the volume root key.
+- **Deliverable:** A documented portable volume format and preparation workflow, with CDH support for initializing and opening volumes in that format.
 
-- **LUKS2 with a policy token.** LUKS2 is the whole image. A token in the LUKS2 header carries an HMAC and the settings. The guest checks the HMAC with a key from the KBS.
-- **Confidential Disk Format (CDF).** A GPT partition table holds a small *contract* partition, stored in cleartext but authenticated with a MAC (volume ID, profile, generation, optional key hint), and the data partitions. Encrypted data is stored as LUKS2 with a detached header, and read-only volumes get an extra dm-verity partition. Only this outer layout is new.
+**Follow-up.** The box B sub-issue (3.3) selects the format, metadata authentication mechanism, and preparation workflow. It evaluates existing formats and tools first and identifies any gaps that require a new layout or tooling.
 
-| | LUKS2 token | Confidential Disk Format (CDF) |
-|---|---|---|
-| Open metadata is authenticated | Yes (HMAC in the token) | Yes (MAC over the contract) |
-| Resists header replacement | Yes (detached header) | Yes (detached header named in the contract) |
-| Clear meaning | Weaker: a volume without encryption still looks like LUKS | Stronger: finding the parts, the contract and the data are separate layers |
-| Read-only volumes (dm-verity) | Awkward | Natural |
-| Size and complexity | Smaller, simpler for CDH | Extra partitions and a GPT parser |
-| Performance and user experience | About the same | About the same |
+### 2.4 Runtime integration and guest volume opening (box C)
 
-**Proposal: use the Confidential Disk Format (CDF).** Its layers are clearer, it supports read-only volumes naturally (which matters for protecting model weights), and the disk describes itself through an authenticated contract. The cost is somewhat more code than LUKS2 alone, which we think is acceptable. We also propose that the volume description passed to CDH carries a version, so that CDH can support other formats later if needed.
+**Requirements.**
 
-### 2.4 Proposed direction
+- Document and test the Kata DAV registration contract, including registration without CSI through `kata-ctl direct-volume add/remove` (3.1). The shim matches the OCI mount source to the registered `mountInfo.json`, attaches the backing device, and passes the guest-side device reference and confidential volume description to kata-agent in `Storage`.
+- The kata-agent identifies confidential volume requests, resolves the guest device, and calls CDH. Kata and Peer Pods use the same CDH operation semantics.
+- **Deliverable:** A working runtime-to-guest path from a DAV registration on Kata, or an attached device on Peer Pods, through CDH to a mounted filesystem in the container, with cleanup on close or failure.
 
-- **Delivery**: DAV as the channel, with a `KataVolume` CRD that produces the `mountInfo`.
-- **Format**: the Confidential Disk Format (CDF), with a tool to create and inspect volumes.
-- **Guest side**: one CDH implementation, shared by every delivery option.
-- **Drivers**: `csi-kata-directvolume` stays a Kata reference driver, and CoCo gets its own reference driver in the new repository.
-- **Order**: two milestones, described in section 3.
+**Follow-up.** The box C sub-issue (3.4) defines the exact `Storage` fields and dispatch rules, the versioned agent–CDH request and response, and which component performs each mount and cleanup step.
+
+### 2.5 Attestation-based key release (box D)
+
+**Requirements.**
+
+- Trustee/KBS releases the key only after the guest satisfies the key-release policy. Before opening or initializing a volume, the guest obtains the key reference from a trusted binding to the intended volume.
+- Release the key to the guest without exposing it to the host, CSI driver, or Kubernetes objects.
+- **Deliverable:** Integration with the existing Trustee/KBS and Kbc flow so CDH can retrieve the intended volume's key after successful attestation and policy checks (3.4).
+
+### 2.6 Guest-side volume authorization (box E)
+
+**Requirements.**
+
+- The guest must verify authorization for the workload, volume, target path, and requested operation. Host-provided volume descriptions and key release are not authorization. The guest must verify explicit authorization before initializing the device; missing disk metadata does not grant it.
+- Reject requests that lack authorization, including a host-added volume or an initialization request for a volume the workload is only allowed to open.
+- **Deliverable:** A guest-enforced authorization mechanism for mounting, opening, and initializing volumes, with CI coverage for denied requests in Milestone 2.
+
+**Follow-up.** The box E sub-issue (3.9) defines the authorization source and enforcement design.
 
 ## 3. Roadmap
 
@@ -162,16 +166,15 @@ The work is split into the items below. Each item becomes its own sub-issue. The
 
 ### Work items
 
-- [ ] **3.1 Kata: DAV interface and tests.** Improve the DAV interface, the reference driver `csi-kata-directvolume` and their test coverage, first for ordinary (not yet confidential) volumes.
-- [ ] **3.2** `KataVolume` **CRD to call Kata DAV interface.** Land the CRD, the webhook, the small driver in CoCo. If needed, runtime-rs support in Kata, first for ordinary (not yet confidential) volumes.
-- [ ] **3.3 Portable confidential volumes: requirements and interface.** Define the requirements for a portable encrypted volume, including authentication of the metadata needed to open it, and specify the semantics of creating, opening, and closing it. Prefer existing formats and tools where possible. Evaluate the on-disk layout and any additional tooling in a follow-up.
-- [ ] **3.4 CDH: format support and interface changes.** Open an existing volume and initialize a new one, through a versioned interface.
-- [ ] **3.5** `KataVolume` **CRD: confidential support.** Add the confidential settings (profile, key location) to the CRD.
-- [ ] **3.6 Peer Pods CSI integration.** Make the Peer Pods CSI use the same volume description and format as bare metal.
+- [ ] **3.1 Kata DAV registration and tests (box C).** Document the registration contract and test ordinary block-device delivery using `kata-ctl` and the reference driver `csi-kata-directvolume`.
+- [ ] **3.2 Box A: Select and implement a delivery path.** Compare the alternatives against the delivery requirements. Implement ordinary device delivery, including DAV registration and removal on Kata and any required backing device resolution.
+- [ ] **3.3 Box B: Specify and support the portable volume format.** Document the format, metadata authentication, and preparation workflow. Implement format support in CDH, reusing existing formats and tools where possible.
+- [ ] **3.4 Box C: Implement runtime-to-guest volume opening.** Implement the Kata path from DAV lookup through the shim–agent–CDH interfaces to mounting and cleanup. Box D can be implemented in this step.
+- [ ] **3.5 Deliver confidential volume descriptions (box A).** Extend the selected delivery path to pass the non-secret volume description to the runtime.
+- [ ] **3.6 Integrate Peer Pods.** Use the shared CDH volume operations and portable format with the Peer Pods device delivery path.
 - [ ] **3.7 CI for confidential volumes in Kata.** Cover both pre-provision and dynamic provision.
-- [ ] **3.8 CDH and Trustee: attestable design.** Not expanded here. It should cover the attestation-based key delivery and volume mounting ensurance. It has its own sub-issue and does not belong to the milestones below.
 
-For item 3.3, 3.6 (and probably 3.5), it's proposed to have a new confidential storage code repository under confidential-containers org.
+- [ ] **3.8 Box E: Design and implement guest-side volume authorization.** Select an authorization mechanism and enforce it for the workload, volume, mount path, and requested operation.
 
 ### Milestones
 
