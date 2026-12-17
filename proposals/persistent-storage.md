@@ -156,6 +156,7 @@ It helps to look at persistent confidential storage as five black boxes, each wi
 
 - The guest must verify authorization for the workload, volume, target path, and requested operation. Host-provided volume descriptions and key release are not authorization. The guest must verify explicit authorization before initializing the device; missing disk metadata does not grant it.
 - Reject requests that lack authorization, including a host-added volume or an initialization request for a volume the workload is only allowed to open.
+- Reject a non-confidential volume when it's expected to be a confidential one.
 - **Deliverable:** A guest-enforced authorization mechanism for mounting, opening, and initializing volumes, with CI coverage for denied requests in Milestone 2.
 
 **Follow-up.** The box E sub-issue (3.9) defines the authorization source and enforcement design.
